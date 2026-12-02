@@ -5,6 +5,41 @@ import XCTest
 
 final class RichEditorTests: XCTestCase {
     @MainActor
+    func testClipboardImagesBecomeExportableInlineImages() throws {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        for x in 0..<2 { for y in 0..<2 { bitmap.setColor(.red, atX: x, y: y) } }
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        for type in [NSPasteboard.PasteboardType.png, .tiff] {
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let data = type == .png ? png : try XCTUnwrap(bitmap.representation(using: .tiff, properties: [:]))
+            board.setData(data, forType: type)
+            let editor = ComposeTextView(frame: NSRect(x: 0, y: 0, width: 700, height: 400))
+            editor.isRichText = true
+            editor.importsGraphics = false
+            editor.allowsUndo = true
+            editor.string = "Before replace After"
+            let window = NSWindow(contentRect: editor.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.contentView = editor
+            window.makeFirstResponder(editor)
+            editor.setSelectedRange(NSRange(location: 7, length: 7))
+            XCTAssertTrue(editor.readablePasteboardTypes.contains(type))
+            XCTAssertTrue(editor.readSelection(from: board))
+            XCTAssertEqual(editor.string, "Before \u{fffc} After")
+            XCTAssertEqual(editor.selectedRange().location, 8)
+            let resource = try XCTUnwrap(MailImageAttachment.resources(in: editor.textStorage!).first)
+            XCTAssertEqual(resource.mediaType, "image/png")
+            XCTAssertNotNil(NSImage(data: resource.bytes))
+            let html = try RichEditor.exportHTML(editor.textStorage, plain: editor.string)
+            XCTAssertTrue(html.contains("cid:" + MailImageAttachment.contentID(for: resource)))
+            editor.undoManager?.undo()
+            XCTAssertEqual(editor.string, "Before replace After")
+        }
+    }
+
+    @MainActor
     func testTablePastePrefersHTMLCellColorsOverRTF() throws {
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }

@@ -529,6 +529,10 @@ struct RichEditor: NSViewRepresentable {
 }
 
 final class ComposeTextView: NSTextView {
+    override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
+        super.readablePasteboardTypes + [.png, .tiff].filter { !super.readablePasteboardTypes.contains($0) }
+    }
+
     override func readSelection(from pasteboard: NSPasteboard) -> Bool {
         // Excel's RTF representation can lose cell fills. Its HTML includes
         // the stylesheet and table geometry, so prefer it for rich table pastes.
@@ -542,6 +546,25 @@ final class ComposeTextView: NSTextView {
             let range = selectedRange()
             return RichEditor.replace(range, with: document, in: self,
                                       selection: NSRange(location: range.location + document.length, length: 0))
+        }
+        // Keep rich text intact when an application also supplies an image preview.
+        if isEditable, isRichText,
+           ![NSPasteboard.PasteboardType.html, .rtf, .rtfd].contains(where: { pasteboard.data(forType: $0) != nil }) {
+            var png = pasteboard.data(forType: .png)
+            if png == nil, let tiff = pasteboard.data(forType: .tiff),
+               let bitmap = NSBitmapImageRep(data: tiff) {
+                png = bitmap.representation(using: .png, properties: [:])
+            }
+            if let png, NSImage(data: png) != nil {
+                let resource = InlineImage(contentID: nil, location: nil, mediaType: "image/png",
+                                           name: "pasted-image.png", bytes: png)
+                let attachment = MailImageAttachment(resource: resource,
+                    width: min(320, NSImage(data: png)?.size.width ?? 320))
+                let text = NSAttributedString(attachment: attachment)
+                let range = selectedRange()
+                return RichEditor.replace(range, with: text, in: self,
+                    selection: NSRange(location: range.location + text.length, length: 0))
+            }
         }
         return super.readSelection(from: pasteboard)
     }
