@@ -715,11 +715,12 @@ actor CoremailMailbox {
             recipients: to, serverID: key, headerMessageID: node["hmid"] as? String, fid: fid)
     }
 
-    /// Coremail 时间串 "YYYY-MM-DD HH:MM:SS"（本地时区）→ Date。
+    /// Coremail 返回不带时区的东八区时间；先还原为绝对时间，界面再按系统时区显示。
     private static let formatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        formatter.timeZone = TimeZone(secondsFromGMT: 8 * 60 * 60)
         return formatter
     }()
     static func date(_ text: String) -> Date? { formatter.date(from: text) }

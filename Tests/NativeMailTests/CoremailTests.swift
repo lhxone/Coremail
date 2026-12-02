@@ -4,6 +4,20 @@ import XCTest
 @testable import NativeMail
 
 final class CoremailTests: XCTestCase {
+    func testServerDateConvertsFromUTCPlusEight() throws {
+        let parsed = CoremailMailbox.date("2026-11-30 02:30:00")
+        let date = try XCTUnwrap(parsed)
+        XCTAssertEqual(date, ISO8601DateFormatter().date(from: "2026-11-29T18:30:00Z"))
+
+        let display = DateFormatter()
+        display.locale = Locale(identifier: "en_US_POSIX")
+        display.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        display.timeZone = TimeZone(identifier: "Indian/Maldives")
+        XCTAssertEqual(display.string(from: date), "2026-11-29 23:30:00")
+        display.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        XCTAssertEqual(display.string(from: date), "2026-11-30 02:30:00")
+    }
+
     @MainActor
     func testMailboxRequestsOverHTTPS() async throws {
         // Publicly reproducible fixture only. Security does not generate 512-bit keys on current macOS.
