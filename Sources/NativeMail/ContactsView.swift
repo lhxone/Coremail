@@ -2,6 +2,22 @@ import AppKit
 import Contacts
 import SwiftUI
 
+struct DirectoryContactDetails: Sendable {
+    let name: String
+    let organization: String
+    let duty: String
+    let mobile: String
+    let phone: String
+
+    init(_ value: [String: Any]) {
+        name = value["true_name"] as? String ?? ""
+        organization = value["@location"] as? String ?? ""
+        duty = value["duty"] as? String ?? ""
+        mobile = value["mobile_number"] as? String ?? ""
+        phone = value["home_phone"] as? String ?? ""
+    }
+}
+
 struct ContactEntry: Identifiable, Hashable {
     enum Source: String { case recent = "最近往来", system = "系统通讯录", directory = "企业通讯录" }
 
@@ -201,6 +217,7 @@ struct ContactCard: View {
     @ObservedObject var store: MailStore
     @ObservedObject var model: ContactsModel
     @State private var avatar: NSImage?
+    @State private var details: DirectoryContactDetails?
 
     var body: some View {
         if let id = model.selection, let entry = model.entries(recent: store.recentContacts).first(where: { $0.id == id }) {
@@ -223,7 +240,7 @@ struct ContactCard: View {
                         if !Task.isCancelled { avatar = image }
                     }
                     VStack(spacing: 4) {
-                        Text(entry.display).font(.title.weight(.semibold)).textSelection(.enabled)
+                        Text(details?.name.isEmpty == false ? details!.name : entry.display).font(.title.weight(.semibold)).textSelection(.enabled)
                         if !entry.organization.isEmpty {
                             Text(entry.organization).font(.callout).foregroundStyle(.secondary)
                         }
@@ -246,6 +263,15 @@ struct ContactCard: View {
                     .controlSize(.large)
                     VStack(spacing: 0) {
                         row("邮箱", entry.email)
+                        if let details {
+                            ForEach([("单位", details.organization), ("职务", details.duty),
+                                     ("手机", details.mobile), ("电话", details.phone)], id: \.0) { title, value in
+                                if !value.isEmpty {
+                                    Divider().padding(.leading, 90)
+                                    row(title, value)
+                                }
+                            }
+                        }
                         Divider().padding(.leading, 90)
                         row("来源", entry.sources.map(\.rawValue).sorted().joined(separator: "、"))
                         if let last = entry.lastSeen, last > .distantPast {
@@ -258,6 +284,17 @@ struct ContactCard: View {
                 }
                 .padding(.horizontal, 24)
                 .frame(maxWidth: .infinity)
+            }
+            .task(id: entry.id) {
+                details = nil
+                guard store.account != nil else { return }
+                do {
+                    let found = try await store.directoryDetails(entry.email)
+                    try Task.checkCancellation()
+                    details = found
+                } catch {
+                    // Directory details are optional.
+                }
             }
         } else {
             ContentUnavailableView("选择一位联系人", systemImage: "person.crop.circle")

@@ -106,6 +106,7 @@ struct PersonCard: View {
     }
 
     @State private var showMore = false
+    @State private var details: DirectoryContactDetails?
 
     private var isSelf: Bool {
         store.account?.email.caseInsensitiveCompare(address.email) == .orderedSame
@@ -117,13 +118,27 @@ struct PersonCard: View {
             HStack(alignment: .center, spacing: 14) {
                 Avatar(address: address, size: 64)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(address.name.isEmpty ? (known?.name.isEmpty == false ? known!.name : address.email) : address.name)
+                    Text(details?.name.isEmpty == false ? details!.name : (address.name.isEmpty ? (known?.name.isEmpty == false ? known!.name : address.email) : address.name))
                         .font(.title3.weight(.semibold))
                         .textSelection(.enabled)
                     Text(address.email).foregroundStyle(.secondary).textSelection(.enabled)
                     Text(subtitle).font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
+            }
+            if let details {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach([("单位", details.organization), ("职务", details.duty),
+                             ("手机", details.mobile), ("电话", details.phone)], id: \.0) { title, value in
+                        if !value.isEmpty {
+                            HStack(alignment: .top, spacing: 10) {
+                                Text(title).foregroundStyle(.secondary).frame(width: 32, alignment: .leading)
+                                Text(value).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                }
+                .font(.callout)
             }
             HStack(spacing: 8) {
                 cardButton("往来邮件") { close(); store.showMail(with: address.email) }
@@ -146,6 +161,16 @@ struct PersonCard: View {
         }
         .padding(18)
         .frame(width: 400)
+        .task(id: address.email.lowercased()) {
+            details = nil
+            do {
+                let found = try await store.directoryDetails(address.email)
+                try Task.checkCancellation()
+                details = found
+            } catch {
+                // Directory details are optional.
+            }
+        }
     }
 
     private var subtitle: String {

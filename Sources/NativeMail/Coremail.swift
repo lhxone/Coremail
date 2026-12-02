@@ -50,7 +50,7 @@ final class CoremailSession: @unchecked Sendable {
 
     private func endpoint(_ function: String, extra: [URLQueryItem], sid: String?, path: String = "coremail/s/json") throws -> URL {
         var components = URLComponents(url: origin.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
-        var items = [URLQueryItem(name: "func", value: function)]
+        var items = function.isEmpty ? [] : [URLQueryItem(name: "func", value: function)]
         items += extra
         if let sid { items.append(URLQueryItem(name: "sid", value: sid)) }
         components.queryItems = items
@@ -70,6 +70,18 @@ final class CoremailSession: @unchecked Sendable {
         let sid = sessionLock.withLock { self.sid }
         return try await post(function, body: JSONSerialization.data(withJSONObject: body),
                               contentType: "text/x-json", extra: [], sid: sid)
+    }
+
+    func contactLookup(_ email: String) async throws -> DirectoryContactDetails {
+        let sid = sessionLock.withLock { self.sid }
+        let body: [String: Any] = ["uid": email, "returnAttrs": [
+            "duty", "true_name", "@ou", "email", "@location", "@id", "mobile_number", "home_phone"
+        ]]
+        let result = try await post("", body: JSONSerialization.data(withJSONObject: body),
+                                    contentType: "text/x-json", extra: [], sid: sid,
+                                    path: "coremail/common/oab/contactLookup.jsp")
+        guard let value = result["var"] as? [String: Any] else { throw MailError("联系人详情格式无效。") }
+        return DirectoryContactDetails(value)
     }
 
     func upload(_ attachment: Attachment, composeID: String) async throws -> [String: Any] {
@@ -1110,6 +1122,12 @@ actor CoremailMailbox {
             "attrIds": ["email", "true_name", "nick_name"]
         ])
         return try CompanyDirectory.decode(result)
+    }
+
+    func directoryDetails(_ email: String) async throws -> DirectoryContactDetails {
+        guard MailAddress.isValid(email) else { throw MailError("联系人邮箱无效。") }
+        try await ensureLogin()
+        return try await session.contactLookup(email)
     }
 
     func directoryAvatar(_ email: String) async throws -> Data {

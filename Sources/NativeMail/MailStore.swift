@@ -181,6 +181,14 @@ final class MailStore: ObservableObject {
         return try await coremailClient(account, password(for: account)).directorySearch(term)
     }
 
+    func directoryDetails(_ email: String) async throws -> DirectoryContactDetails {
+        guard let account else { throw MailError("请先登录。") }
+        let details = try await coremailClient(account, password(for: account)).directoryDetails(email)
+        try Task.checkCancellation()
+        guard self.account == account, !locked else { throw CancellationError() }
+        return details
+    }
+
     func directoryAvatar(_ email: String) async -> NSImage? {
         guard let account,
               let client = try? coremailClient(account, password(for: account)),
