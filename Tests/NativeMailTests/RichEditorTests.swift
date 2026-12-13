@@ -607,6 +607,40 @@ final class RichEditorTests: XCTestCase {
     }
 
     @MainActor
+    func testLargeReplyKeepsTablesThroughEditorAndMIME() async throws {
+        // Outlook threads can contain over 1 MB of markup even with little visible text.
+        let source = "<!--" + String(repeating: "outlook markup ", count: 80_000) + "-->" + """
+            <table style="border-collapse:collapse"><tr><th>Item</th><th>Color</th></tr>
+            <tr><td style="border:1px solid black">Sample A</td><td>Blue</td></tr></table>
+            """
+        XCTAssertGreaterThan(source.utf8.count, 1_000_000)
+        let result = try await ReplyQuote.format(source)
+        let formatted = try XCTUnwrap(result)
+        XCTAssertTrue(formatted.contains("<table"))
+        let quote = ReplyQuote(heading: "Original message", plain: "Sample A Blue",
+                               sourceHTML: source, formattedHTML: formatted)
+        XCTAssertTrue(quote.prefersParagraphLayout)
+        let document = try quote.editorDocument()
+        var hasTable = false
+        document.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: document.length)) { value, _, _ in
+            if let style = value as? NSParagraphStyle,
+               style.textBlocks.contains(where: { $0 is NSTextTableBlock }) { hasTable = true }
+        }
+        XCTAssertTrue(hasTable)
+        var draft = Draft()
+        draft.to = [MailAddress(name: "", email: "other@example.com")]
+        draft.body = document.string
+        draft.richBody = document
+        draft.htmlBody = try RichEditor.exportHTML(document, plain: document.string)
+        var account = Account()
+        account.host = "mail.example.com"
+        account.email = "me@example.com"
+        let sent = MIME.message(try MIME.outgoing(account: account, draft: draft).0)
+        XCTAssertTrue(try XCTUnwrap(sent.html).contains("<table"))
+        XCTAssertTrue(try XCTUnwrap(sent.plain).contains("Sample A"))
+    }
+
+    @MainActor
     func testQuoteRetainsFormattedMarkupInOutgoingMailWithoutActiveContent() async throws {
         let source = """
             <html><head><style>body { background: url(https://example.com/track); }</style></head>

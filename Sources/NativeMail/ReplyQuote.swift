@@ -124,7 +124,8 @@ struct ReplyQuote {
 
     @MainActor
     static func format(_ html: String, images: [InlineImage] = [], location: String? = nil) async throws -> String? {
-        guard html.utf8.count <= 1_000_000 else { return nil }
+        // Long threads (especially Outlook HTML) routinely exceed 1 MB.
+        // Sanitize them too: falling back to plain text here destroys their tables.
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
