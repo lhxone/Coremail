@@ -8,6 +8,8 @@
 - 查找联系人、浏览企业通讯录、查看日历。
 - 使用 Touch ID 解锁应用，通过桌面小组件查看收件箱未读数。
 
+![Coremail 收件箱与 HTML 活动邀请函（虚构数据） / Inbox and HTML invitation with sample data](Artwork/Inbox.png)
+
 ## 快速开始
 
 打开 Coremail，按提示填写服务器域名、邮箱地址和客户端专用密码。部分功能需要服务器支持。
