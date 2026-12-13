@@ -46,8 +46,8 @@ final class RichEditorTests: XCTestCase {
         let html = """
             <html><head><meta charset="utf-8"><style>
             .done { background: #92d050; color: #000000; }
-            </style></head><body><table><tr><td class="done">网络联通性</td>
-            <td class="done">已完成</td></tr></table></body></html>
+            </style></head><body><table><tr><td class="done">示例文具</td>
+            <td class="done">蓝色</td></tr></table></body></html>
             """
         pasteboard.setString(html, forType: .html)
         let incorrectRTF = NSAttributedString(string: "RTF fallback", attributes: [.backgroundColor: NSColor.black])
@@ -63,11 +63,11 @@ final class RichEditorTests: XCTestCase {
         window.makeFirstResponder(editor)
         editor.setSelectedRange(NSRange(location: 7, length: 0))
         XCTAssertTrue(editor.readSelection(from: pasteboard))
-        XCTAssertTrue(editor.string.contains("网络联通性"))
-        XCTAssertTrue(editor.string.contains("已完成"))
+        XCTAssertTrue(editor.string.contains("示例文具"))
+        XCTAssertTrue(editor.string.contains("蓝色"))
         XCTAssertTrue(editor.string.hasPrefix("Before\n"))
         XCTAssertTrue(editor.string.hasSuffix("After"))
-        let location = (editor.string as NSString).range(of: "网络联通性").location
+        let location = (editor.string as NSString).range(of: "示例文具").location
         let style = try XCTUnwrap(editor.textStorage?.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle)
         let cell = try XCTUnwrap(style.textBlocks.first as? NSTextTableBlock)
         let fill = try XCTUnwrap(cell.backgroundColor?.usingColorSpace(.sRGB))
@@ -76,7 +76,7 @@ final class RichEditorTests: XCTestCase {
         XCTAssertEqual(fill.blueComponent, 80.0 / 255, accuracy: 0.01)
         let exported = try RichEditor.exportHTML(editor.textStorage, plain: editor.string)
         XCTAssertTrue(exported.contains("<table"))
-        XCTAssertTrue(exported.contains("网络联通性"))
+        XCTAssertTrue(exported.contains("示例文具"))
         editor.undoManager?.undo()
         XCTAssertEqual(editor.string, "Before\nAfter")
     }

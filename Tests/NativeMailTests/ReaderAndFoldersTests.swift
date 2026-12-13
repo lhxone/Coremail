@@ -90,16 +90,16 @@ final class ReaderAndFoldersTests: XCTestCase {
 
     func testRelatedMailUsesExplicitMessageIDThenSubjectAndDate() {
         let start = Date(timeIntervalSince1970: 1_800_000_000)
-        let event = AgendaEvent(id: "event", title: "【会议通知】 SIP trunk 联调，时间：11/16",
+        let event = AgendaEvent(id: "event", title: "【会议通知】 Sample Book 讨论，时间：01/01",
                                 location: "", calendar: "Calendar", start: start,
                                 end: start.addingTimeInterval(3600), allDay: false,
                                 sourceURL: URL(string: "message:%3Cmeeting%40example.com%3E"))
         let invitation = MailSummary(id: 1, subject: "Invitation", sender: nil, date: nil, unread: false,
                                      headerMessageID: "<MEETING@example.com>")
-        let reply = MailSummary(id: 2, subject: "RE: 回复：SIP trunk 联调", sender: nil, date: start, unread: false)
+        let reply = MailSummary(id: 2, subject: "RE: 回复：Sample Book 讨论", sender: nil, date: start, unread: false)
         let old = MailSummary(id: 3, subject: reply.subject, sender: nil,
                               date: start.addingTimeInterval(-365 * 86_400), unread: false)
-        XCTAssertEqual(RelatedMail.eventQuery(event.title), "SIP trunk 联调")
+        XCTAssertEqual(RelatedMail.eventQuery(event.title), "Sample Book 讨论")
         let results = RelatedMail.matches(["INBOX": [old, reply, invitation]], event: event)
         XCTAssertEqual(results.map { $0.row.id }, [1, 2])
         XCTAssertEqual(results.map(\.exact), [true, false])
