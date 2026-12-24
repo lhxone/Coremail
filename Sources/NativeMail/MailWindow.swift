@@ -289,7 +289,7 @@ struct MailWindow: View {
                     ContentUnavailableView {
                         Label(store.summaries.isEmpty ? "没有选中邮件" : "选择一封邮件", systemImage: "envelope.open")
                     } description: {
-                        if store.inboxUnread > 0 { Text("收件箱有 \(store.inboxUnread) 封未读邮件") }
+                        if store.incomingUnread > 0 { Text("共有 \(store.incomingUnread) 封未读邮件") }
                     }
                 }
             }

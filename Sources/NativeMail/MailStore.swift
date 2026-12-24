@@ -260,8 +260,11 @@ final class MailStore: ObservableObject {
         search(address, scope: .all)
     }
 
-    var inboxUnread: Int {
-        folders.first { $0.role == .inbox }.flatMap { unreadCounts[$0.id] } ?? 0
+    var incomingUnread: Int {
+        folders.reduce(0) { total, folder in
+            guard let fid = folder.coremailID, MailFolder.receivesMail(fid) else { return total }
+            return total + (unreadCounts[folder.id] ?? 0)
+        }
     }
 
     var selectedSummary: MailSummary? {
@@ -461,23 +464,32 @@ final class MailStore: ObservableObject {
                         ?? available.first else {
                     throw MailError("服务器没有返回可用的文件夹。")
                 }
-                let (rows, hasMore, arrivals) = try await client.list(selection.id, widen: page)
-                guard current == stateID, !Task.isCancelled else { return }
-                notify(arrivals)
-                if reloadFolders, selection.role != .inbox, let inbox = available.first(where: { $0.role == .inbox }) {
-                    if let result = try? await client.poll(nil, inbox: inbox.id),
-                       current == stateID, !Task.isCancelled {
-                        notify(result.arrivals)
-                    }
+                var selectionError: Error?
+                do {
+                    let result = try await client.list(selection.id, widen: page)
+                    guard !locked, coremail === client else { return }
+                    notify(result.arrivals)
+                    guard current == stateID, !Task.isCancelled else { return }
+                    folders = available
+                    selectedFolder = selection
+                    summaries = result.rows
+                    more = result.more
+                } catch {
+                    guard reloadFolders, current == stateID, !Task.isCancelled else { throw error }
+                    selectionError = error
+                }
+                if reloadFolders {
+                    let result = await client.poll(nil, folders: available, skipping: selection.id)
+                    guard !locked, coremail === client else { return }
+                    notify(result.arrivals)
+                    guard current == stateID, !Task.isCancelled else { return }
+                    if !result.failed.isEmpty { notice = "有 \(result.failed.count) 个文件夹未能刷新" }
                 }
                 let counts = await client.unreadCounts()
                 guard current == stateID, !Task.isCancelled else { return }
-                folders = available
-                selectedFolder = selection
                 unreadCounts = counts
                 updateBadge()
-                summaries = rows
-                more = hasMore
+                if let selectionError { throw selectionError }
                 showingOfflineMetadata = false
                 startPush()
                 resolveDisplayName(account, using: client)
@@ -1024,7 +1036,7 @@ final class MailStore: ObservableObject {
     private func receivePush(_ signal: CoremailPush.Signal, generation: UUID) {
         guard generation == pushGeneration, !locked else { return }
         if case .ready = signal { pushConnected = true }
-        // Coalesce bursts without cancelling an inbox check already in flight.
+        // Coalesce bursts without cancelling a refresh already in flight.
         pushRefreshPending = true
         guard pushRefresh == nil else { return }
         pushRefresh = Task { [weak self] in
@@ -1063,19 +1075,22 @@ final class MailStore: ObservableObject {
         polling = true
         defer { polling = false }
         let current = stateID
-        let inbox = folders.first { $0.role == .inbox }
         do {
             let client = try coremailClient(account, password(for: account))
-            let visibleFolder = searchQuery == nil ? folder.id : nil
-            let result = try await client.poll(visibleFolder, inbox: inbox?.id)
+            let available = try await client.folders()
+            guard let selection = available.first(where: { $0.id == folder.id }) ?? available.first else { return }
+            let visibleFolder = searchQuery == nil ? selection.id : nil
+            let result = await client.poll(visibleFolder, folders: available)
             guard !locked, coremail === client else { return }
             notify(result.arrivals)
             let counts = await client.unreadCounts()
             guard current == stateID, !Task.isCancelled else { return }
+            folders = available
+            selectedFolder = selection
             unreadCounts = counts
-            showingOfflineMetadata = false
+            showingOfflineMetadata = result.failed.contains(selection.id)
             updateBadge()
-            if visibleFolder != nil, searchQuery == nil, result.rows != summaries {
+            if visibleFolder != nil, !showingOfflineMetadata, searchQuery == nil, result.rows != summaries {
                 summaries = result.rows
                 if let selectedMail, !summaries.contains(where: { $0.id == selectedMail }) { read(nil) }
             }
@@ -1092,7 +1107,7 @@ final class MailStore: ObservableObject {
 
     private func updateBadge() {
         let snapshot = WidgetSnapshot(
-            unread: account != nil && !locked && !unreadCounts.isEmpty ? inboxUnread : nil,
+            unread: account != nil && !locked && !unreadCounts.isEmpty ? incomingUnread : nil,
             state: locked ? "locked" : account == nil ? "signedOut" : unreadCounts.isEmpty ? "waiting" : "ready")
         if let url = WidgetSnapshot.fileURL {
             do {
@@ -1102,7 +1117,7 @@ final class MailStore: ObservableObject {
                 NSLog("Unable to update inbox widget: %@", error.localizedDescription)
             }
         }
-        let count = locked ? 0 : inboxUnread
+        let count = locked ? 0 : incomingUnread
         NSApp?.dockTile.badgeLabel = count > 0 ? (count > 999 ? "999+" : String(count)) : nil
     }
 
@@ -1149,13 +1164,13 @@ final class MailStore: ObservableObject {
         showSettings = false
         await mailboxTask?.value
         guard !Task.isCancelled, !locked, account?.keychainAccount == target.account,
-              let inbox = folders.first(where: { $0.role == .inbox }) else { return }
-        choose(inbox)
+              let destination = folders.first(where: { $0.coremailID == (target.row?.fid ?? 1) }) else { return }
+        choose(destination)
         await mailboxTask?.value
         guard !Task.isCancelled, !locked, account?.keychainAccount == target.account,
-              selectedFolder == inbox, var row = target.row, let key = row.serverID, let coremail else { return }
+              selectedFolder == destination, var row = target.row, let key = row.serverID, let coremail else { return }
         row.id = await coremail.identifier(key)
-        guard !Task.isCancelled, !locked, self.coremail === coremail, selectedFolder == inbox else { return }
+        guard !Task.isCancelled, !locked, self.coremail === coremail, selectedFolder == destination else { return }
         if !summaries.contains(where: { $0.id == row.id }) { summaries.append(row) }
         read(row.id)
     }
@@ -1171,7 +1186,7 @@ final class MailStore: ObservableObject {
             guard let row = try? JSONEncoder().encode(mail) else { continue }
             content.userInfo = ["account": account.keychainAccount, "row": row]
             content.sound = .default
-            content.threadIdentifier = "inbox"
+            content.threadIdentifier = "mail"
             center.add(UNNotificationRequest(identifier: "mail-\(account.keychainAccount)-\(mail.serverID ?? String(mail.id))", content: content, trigger: nil))
         }
         if arrivals.count > shown.count {
@@ -1179,7 +1194,7 @@ final class MailStore: ObservableObject {
             content.userInfo = ["account": account.keychainAccount]
             content.title = "Coremail"
             content.body = "另有 \(arrivals.count - shown.count) 封新邮件"
-            content.threadIdentifier = "inbox"
+            content.threadIdentifier = "mail"
             center.add(UNNotificationRequest(identifier: "mail-more-\(UUID().uuidString)", content: content, trigger: nil))
         }
     }

@@ -390,7 +390,10 @@ actor CoremailMailbox {
     /// 每个文件夹已载入的条数（分页游标）。
     private var loaded: [String: Int] = [:]
     private var cache: [String: [MailSummary]] = [:]
-    private var lastInboxIDs: Set<UInt32>?
+    private var historyOffsets: [String: Int] = [:]
+    // Server message IDs survive moves. Keep one notification history across folders.
+    private var observedFolders = Set<Int>()
+    private var observedMessages = Set<UInt32>()
 
     nonisolated let metadataFile: MailMetadataFile
     private let bodyCache: MessageBodyCache
@@ -447,7 +450,7 @@ actor CoremailMailbox {
             metadataLoaded = true
             if var saved = try? metadataFile.load() {
                 for folder in saved.folders {
-                    let fid = folder.id == "INBOX" ? 1 : folder.id.split(separator: "/").last.flatMap { Int($0) }
+                    let fid = folder.coremailID
                     if let fid, fidByFolder[folder.id] == nil { fidByFolder[folder.id] = fid }
                     saved.rows[folder.id] = saved.rows[folder.id]?.compactMap { row in
                         guard let key = row.serverID, Self.splitKey(key) != nil else { return nil }
@@ -459,6 +462,7 @@ actor CoremailMailbox {
                     }
                 }
                 metadata = saved
+                for rows in saved.rows.values { observedMessages.formUnion(rows.map(\.id)) }
             }
         }
         return metadata
@@ -523,6 +527,12 @@ actor CoremailMailbox {
         metadataSaveTask = nil
         try await writeMetadata(snapshot)
         metadata = snapshot
+        for (path, rows) in snapshot.rows {
+            if let fid = fidByFolder[path] {
+                observedFolders.insert(fid)
+                observedMessages.formUnion(rows.map(\.id))
+            }
+        }
         return snapshot
     }
 
@@ -533,14 +543,35 @@ actor CoremailMailbox {
             // Some servers cap the response below the requested page size.
             exhausted = try await fetchList(fid: fid, limit: 1, start: fresh.count).isEmpty
         }
-        let merged: [MailSummary]
+        let received = Set(fresh.map(\.id))
+        var merged: [MailSummary]
         if exhausted {
             merged = fresh
+        } else if let last = fresh.last, let end = saved.firstIndex(where: { $0.id == last.id }) {
+            merged = fresh + saved.dropFirst(end + 1).filter { !received.contains($0.id) }
         } else {
-            let received = Set(fresh.map(\.id))
             let cutoff = fresh.last?.date ?? .distantPast
             merged = fresh + saved.filter { !received.contains($0.id) && ($0.date ?? .distantPast) <= cutoff }
         }
+        // getAllFolders has no unread totals. Recheck one older page per pass
+        // so changes made on other devices eventually reach the unread badge.
+        if merged.count > fresh.count, !fresh.isEmpty, !metadataBuilding {
+            let offset = historyOffsets[folder] ?? fresh.count
+            let start = offset < merged.count ? max(fresh.count, offset) : fresh.count
+            let page = try await fetchList(fid: fid, limit: Self.pageSize, start: start - 1)
+                .compactMap { summary($0, fid: fid) }
+            historyOffsets[folder] = fresh.count
+            if page.first?.id == merged[start - 1].id {
+                if page.count < Self.pageSize {
+                    merged.replaceSubrange((start - 1)..., with: page)
+                } else if let last = page.last, let end = merged[(start - 1)...].firstIndex(where: { $0.id == last.id }) {
+                    merged.replaceSubrange((start - 1)...end, with: page)
+                    historyOffsets[folder] = start - 1 + page.count
+                }
+            }
+        }
+        try Task.checkCancellation()
+        guard metadata?.rows[folder] == saved else { throw MailError("邮件状态已变化，请刷新。") }
         if !metadataBuilding, merged != saved {
             metadata?.rows[folder] = merged
             persistMetadataChanges()
@@ -602,11 +633,17 @@ actor CoremailMailbox {
         fidByFolder = map
         let live = Set(map.keys)
         cache = cache.filter { live.contains($0.key) }
+        historyOffsets = historyOffsets.filter { live.contains($0.key) }
         loaded = loaded.filter { live.contains($0.key) }
         folders.sort { left, right in
             if left.role == .inbox { return right.role != .inbox }
             if right.role == .inbox { return false }
             return left.name.localizedStandardCompare(right.name) == .orderedAscending
+        }
+        if !metadataBuilding, let saved = metadata, saved.folders != folders, !folders.isEmpty {
+            metadata = MailMetadata(completedAt: saved.completedAt, folders: folders,
+                                    rows: saved.rows.filter { live.contains($0.key) })
+            persistMetadataChanges()
         }
         return folders
     }
@@ -633,20 +670,45 @@ actor CoremailMailbox {
     // MARK: 列表与分页
 
     /// 某夹邮件，最新在前。`widen` 多载入一页。
-    func list(_ folder: String, widen: Bool) async throws -> (rows: [MailSummary], more: Bool, arrivals: [MailSummary]) {
+    func list(_ folder: String, widen: Bool, preserveWindow: Bool = false) async throws -> (rows: [MailSummary], more: Bool, arrivals: [MailSummary]) {
         _ = localMetadata()
         try await ensureLogin()
         let fid = try fid(folder)
         let local = metadata?.rows[folder]
         if widen, local == nil, let page = try await nextPage(folder, fid: fid) { return page }
-        let want = widen && local == nil ? (loaded[folder] ?? 0) + Self.pageSize : Self.pageSize
-        let fresh = try await fetchList(fid: fid, limit: want).compactMap { summary($0, fid: fid) }
-        let rows = try await recentWithMetadata(fresh, folder: folder, fid: fid, limit: want)
+        let window = preserveWindow ? max(loaded[folder] ?? 0, Self.pageSize) : Self.pageSize
+        let want = local != nil ? Self.pageSize : widen ? (loaded[folder] ?? 0) + Self.pageSize : window
+        let revision = metadataRevision
+        var fresh = try await fetchList(fid: fid, limit: want).compactMap { summary($0, fid: fid) }
+        // A burst can push the entire previous head off page one. Bridge the gap
+        // before merging. Newly discovered folders need an initial snapshot.
+        let initialize = metadata != nil && local == nil && !metadataBuilding
+        let previous = local ?? cache[folder] ?? []
+        let anchors = Set(previous.prefix(Self.pageSize).map(\.id))
+        var limit = want
+        var seen = Set(fresh.map(\.id))
+        while fresh.count == limit && (initialize || ((local != nil || !anchors.isEmpty) && anchors.isDisjoint(with: seen))) {
+            try Task.checkCancellation()
+            let page = try await fetchList(fid: fid, limit: Self.pageSize, start: limit)
+                .compactMap { summary($0, fid: fid) }
+            guard page.allSatisfy({ seen.insert($0.id).inserted }) else { throw MailError("邮件分页发生变化，请重试。") }
+            fresh += page
+            limit += Self.pageSize
+        }
+        try Task.checkCancellation()
+        guard revision == metadataRevision else { throw MailError("邮件状态已变化，请刷新。") }
+        if initialize {
+            metadata?.rows[folder] = fresh
+            persistMetadataChanges()
+        }
+        let rows = try await recentWithMetadata(fresh, folder: folder, fid: fid, limit: limit)
         loaded[folder] = fresh.count
         cache[folder] = rows
-        try Task.checkCancellation()
-        let arrivals = fid == 1 ? inboxArrivals(in: fresh) : []
-        return (rows, local == nil && fresh.count >= want, arrivals) // 取满即可能还有更多
+        let established = !observedFolders.insert(fid).inserted
+        let arrivals = fresh.prefix { !anchors.contains($0.id) }.filter { $0.unread && !observedMessages.contains($0.id) }
+        observedMessages.formUnion(seen)
+        return (rows, metadata?.rows[folder] == nil && fresh.count >= limit,
+                established && MailFolder.receivesMail(fid) ? arrivals : [])
     }
 
     /// Fetches only the next page. A few already-loaded rows are requested again; if they no
@@ -665,33 +727,35 @@ actor CoremailMailbox {
         try Task.checkCancellation()
         loaded[folder] = rows.count
         cache[folder] = rows
+        observedMessages.formUnion(added.map(\.id))
         return (rows, page.count >= Self.pageSize + overlap, [])
     }
 
-    /// 轮询：刷新当前夹与收件箱，返回收件箱新到未读用于通知。
-    func poll(_ folder: String?, inbox: String?) async throws -> (rows: [MailSummary], arrivals: [MailSummary]) {
-        try await ensureLogin()
+    /// The folder tree is flattened by folders(), including collapsed descendants.
+    func poll(_ folder: String?, folders: [MailFolder], skipping: String? = nil) async
+        -> (rows: [MailSummary], arrivals: [MailSummary], failed: [String]) {
         var arrivals: [MailSummary] = []
-        for path in [folder == inbox ? nil : folder, inbox].compactMap({ $0 }) {
-            guard let fid = fidByFolder[path] else { continue }
-            let saved = metadata?.rows[path]
-            let want = saved == nil ? max(loaded[path] ?? Self.pageSize, Self.pageSize) : Self.pageSize
-            let fresh = try await fetchList(fid: fid, limit: want).compactMap { summary($0, fid: fid) }
-            cache[path] = try await recentWithMetadata(fresh, folder: path, fid: fid, limit: want)
-            loaded[path] = fresh.count
-            try Task.checkCancellation()
-            if path == inbox { arrivals = inboxArrivals(in: fresh) }
+        var failed: [String] = []
+        // Bound concurrent requests. Keep completed arrivals even if a folder
+        // switch cancels the remaining work after their IDs were recorded.
+        await withTaskGroup(of: (String, [MailSummary]?).self) { group in
+            var pending = folders.lazy.map(\.id).filter { $0 != skipping }.makeIterator()
+            func enqueue() {
+                guard !Task.isCancelled, let path = pending.next() else { return }
+                group.addTask {
+                    let page = try? await self.list(path, widen: false, preserveWindow: path == folder)
+                    return (path, page?.arrivals)
+                }
+            }
+            for _ in 0..<4 { enqueue() }
+            while let (path, messages) = await group.next() {
+                if let messages { arrivals += messages }
+                else { failed.append(path) }
+                enqueue()
+            }
         }
-        return (folder.flatMap { cache[$0] } ?? [], arrivals)
-    }
-
-    private func inboxArrivals(in rows: [MailSummary]) -> [MailSummary] {
-        let latest = rows.prefix(Self.pageSize)
-        let previous = lastInboxIDs
-        lastInboxIDs = Set(latest.map(\.id))
-        guard let previous else { return [] }
-        // Rows below the first known message may simply have moved onto the first page.
-        return latest.prefix { !previous.contains($0.id) }.filter(\.unread)
+        return (folder.flatMap { cache[$0] ?? metadata?.rows[$0] } ?? [],
+                arrivals.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }, failed)
     }
 
     func unreadCounts() -> [String: Int] {

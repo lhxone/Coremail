@@ -59,6 +59,7 @@ final class CoremailTests: XCTestCase {
         var folderID = 1
         var submittedDraftMessageID: String?
         var acknowledgeDraft = true
+        var childMail: [[String: Any]] = []
         var hasNewMail = false
         var listWindows: [(start: Int, limit: Int)] = []
         CoremailFixture.respond = { request in
@@ -108,6 +109,9 @@ final class CoremailTests: XCTestCase {
                 XCTAssertEqual(body["desc"] as? Bool, true)
                 let limit = try XCTUnwrap(body["limit"] as? Int)
                 listWindows.append((start, limit))
+                if body["fid"] as? Int == 1024 && !childMail.isEmpty {
+                    return try .ok(Array(childMail.dropFirst(start).prefix(limit)))
+                }
                 guard body["fid"] as? Int == folderID else { return try .ok([]) }
                 // As on the real server, the id prefix is not the folder: it stays put when the message moves.
                 var current = summary
@@ -290,11 +294,11 @@ final class CoremailTests: XCTestCase {
         XCTAssertEqual(widened.rows.first?.id, row.id)
         XCTAssertEqual(widened.rows.last?.subject, "Older 50")
         XCTAssertFalse(widened.more)
-        let refreshed = try await mailbox.poll("INBOX", inbox: "INBOX")
+        let refreshed = await mailbox.poll("INBOX", folders: folders)
         XCTAssertEqual(refreshed.rows, widened.rows)
         XCTAssertTrue(refreshed.arrivals.isEmpty)
         hasNewMail = true
-        let inboxOnly = try await mailbox.poll(nil, inbox: "INBOX")
+        let inboxOnly = await mailbox.poll(nil, folders: folders)
         XCTAssertTrue(inboxOnly.rows.isEmpty)
         XCTAssertEqual(inboxOnly.arrivals.map(\.subject), ["New mail"])
         let repeated = try await mailbox.list("INBOX", widen: false)
@@ -327,6 +331,32 @@ final class CoremailTests: XCTestCase {
         XCTAssertEqual(afterSync.rows.count, 51)
         XCTAssertFalse(afterSync.more)
 
+        childMail = [["id": "1:filtered", "subject": "Filtered"]]
+        let filtered = await mailbox.poll("INBOX", folders: folders)
+        XCTAssertEqual(filtered.arrivals.map(\.fid), [1024])
+        XCTAssertEqual(filtered.rows, afterSync.rows)
+        let counts = await mailbox.unreadCounts()
+        XCTAssertEqual(counts["INBOX/1024"], 1)
+        childMail[0]["flags"] = ["read": true]
+        let readUpdate = await mailbox.poll(nil, folders: folders)
+        XCTAssertTrue(readUpdate.arrivals.isEmpty)
+        let updatedCounts = await mailbox.unreadCounts()
+        XCTAssertEqual(updatedCounts["INBOX/1024"], 0)
+        childMail = (0..<55).map { ["id": "1:burst-\($0)"] } + childMail
+        let burst = await mailbox.poll(nil, folders: folders)
+        XCTAssertEqual(burst.arrivals.count, 55)
+        childMail[52]["flags"] = ["read": true]
+        let repeatedBurst = await mailbox.poll(nil, folders: folders)
+        XCTAssertTrue(repeatedBurst.arrivals.isEmpty)
+        let burstCounts = await mailbox.unreadCounts()
+        XCTAssertEqual(burstCounts["INBOX/1024"], 54)
+        childMail = [["id": "1:new-child"], ["id": "1:older-50"]]
+        let missing = MailFolder(id: "9999", name: "Missing")
+        let partial = await mailbox.poll(nil, folders: [missing] + folders)
+        XCTAssertEqual(partial.failed, ["9999"])
+        XCTAssertEqual(partial.arrivals.map(\.serverID), ["1:new-child"], "moving an existing message is silent")
+        childMail = []
+        _ = await mailbox.poll(nil, folders: folders)
         let downloadsBefore = visited.filter { $0 == "mbox:getMessageData" }.count
         async let firstRead = mailbox.message(row.id)
         async let concurrentRead = mailbox.message(row.id)

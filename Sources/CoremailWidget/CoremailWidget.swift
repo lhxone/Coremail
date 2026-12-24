@@ -48,7 +48,7 @@ struct InboxWidgetView: View {
                 if family == .systemMedium {
                     Spacer()
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("收件箱").font(.headline)
+                        Text("未读邮件").font(.headline)
                         Text("点击查看邮件").font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
@@ -73,8 +73,8 @@ struct CoremailInboxWidget: Widget {
         StaticConfiguration(kind: WidgetSnapshot.kind, provider: InboxProvider()) { entry in
             InboxWidgetView(entry: entry)
         }
-        .configurationDisplayName("收件箱")
-        .description("查看 Coremail 收件箱未读数量，点击打开邮箱。")
+        .configurationDisplayName("未读邮件")
+        .description("查看 Coremail 收件箱和自定义文件夹的未读总数，点击打开邮箱。")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }

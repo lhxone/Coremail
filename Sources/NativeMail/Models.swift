@@ -203,6 +203,11 @@ struct MailFolder: Identifiable, Hashable, Codable {
         self.role = nameIsLeaf ? role : role ?? MailFolderRole.identify(id: id, name: name, delimiter: delimiter, flags: [])
     }
 
+    var coremailID: Int? { id == "INBOX" ? 1 : id.split(separator: "/").last.flatMap { Int($0) } }
+
+    // Drafts, sent, trash, junk and quarantined mail still get sidebar counts.
+    static func receivesMail(_ fid: Int) -> Bool { !(2...6).contains(fid) }
+
     var display: String { role?.title ?? leafName }
     var icon: String { role?.icon ?? "folder" }
     var leafName: String {
