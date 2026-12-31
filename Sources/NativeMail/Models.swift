@@ -452,7 +452,7 @@ struct Message {
         return attachments + images
     }
 
-    var subject: String { MIME.decodeWords(headers["subject"] ?? "") }
+    var subject: String { MIME.decodeSubject(headers["subject"] ?? "") }
     var from: [MailAddress] { MailAddress.parse(headers["from"] ?? "") }
     var to: [MailAddress] { MailAddress.parse(headers["to"] ?? "") }
     var cc: [MailAddress] { MailAddress.parse(headers["cc"] ?? "") }

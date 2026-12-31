@@ -28,6 +28,22 @@ enum MIME {
         return (result, body)
     }
 
+    static func decodeSubject(_ value: String) -> String {
+        let decoded = decodeWords(value)
+        // Some senders label UTF-8 bytes as Western text. Require a lossless
+        // round trip and a Chinese character before overriding the header.
+        guard decoded.unicodeScalars.contains(where: { (0xe3...0xe9).contains($0.value) }) else { return decoded }
+        for encoding in [String.Encoding.isoLatin1, .windowsCP1252] {
+            if let bytes = decoded.data(using: encoding),
+               String(data: bytes, encoding: encoding) == decoded,
+               let repaired = String(data: bytes, encoding: .utf8),
+               repaired.range(of: #"\p{Han}"#, options: .regularExpression) != nil {
+                return repaired
+            }
+        }
+        return decoded
+    }
+
     static func decodeWords(_ value: String) -> String {
         let matches = encodedWord.matches(in: value, range: NSRange(value.startIndex..., in: value))
         var output = ""

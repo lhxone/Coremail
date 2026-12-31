@@ -1063,7 +1063,7 @@ private struct Reader: View {
                 SafeHTML(page: page, loadRemoteImages: loadRemoteImages, mailto: store.compose(mailto:))
             } else {
                 ScrollView {
-                    Text(Self.linked(message.plain ?? message.html.map(MIME.plainText) ?? ""))
+                    Text(ReaderLinks.linked(message.plain ?? message.html.map(MIME.plainText) ?? ""))
                         .font(.body).lineSpacing(3).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 24).padding(.vertical, 18)
@@ -1319,6 +1319,44 @@ private struct Reader: View {
             } catch { store.error = error.localizedDescription }
         }
     }
+}
+
+enum ReaderLinks {
+    // Match explicit URLs even when the preceding character is Chinese.
+    private static let pattern = #"https?://[^\s<>"'，。！？；：、（）【】《》“”‘’]+"#
+    static let javascript = #"""
+    (() => {
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        const nodes = [];
+        while (walker.nextNode() && nodes.length < 500) {
+            const node = walker.currentNode;
+            if (/https?:\/\//i.test(node.data) &&
+                !node.parentElement.closest('a,script,style,textarea,title,select,code,svg,math'))
+                nodes.push(node);
+        }
+        let remaining = 500;
+        for (const node of nodes) {
+            const parts = [];
+            let start = 0;
+            for (const match of node.data.matchAll(new RegExp(String.raw`\#(pattern)`, 'gi'))) {
+                const text = match[0].replace(/[.,!?:;]+$/, '');
+                let url;
+                try { url = new URL(text); } catch { continue; }
+                if (!url.hostname || url.username || url.password) continue;
+                const link = document.createElement('a');
+                link.href = url.href;
+                link.textContent = text;
+                link.style.textDecoration = 'underline';
+                link.style.overflowWrap = 'anywhere';
+                parts.push(node.data.slice(start, match.index), link);
+                start = match.index + text.length;
+                if (--remaining === 0) break;
+            }
+            if (start) node.replaceWith(...parts, node.data.slice(start));
+            if (!remaining) break;
+        }
+    })();
+    """#
 
     /// Plain-text bodies get clickable web and mail links.
     static func linked(_ text: String) -> AttributedString {
@@ -1329,6 +1367,17 @@ private struct Reader: View {
                   let range = Range(match.range, in: text),
                   let lower = AttributedString.Index(range.lowerBound, within: output),
                   let upper = AttributedString.Index(range.upperBound, within: output) else { continue }
+            output[lower..<upper].link = url
+        }
+        let explicit = try! NSRegularExpression(pattern: pattern, options: .caseInsensitive)
+        for match in explicit.matches(in: text, range: NSRange(text.startIndex..., in: text)).prefix(500) {
+            guard let range = Range(match.range, in: text) else { continue }
+            var token = text[range]
+            while let last = token.last, ".,!?:;".contains(last) { token.removeLast() }
+            guard let url = URL(string: String(token)), url.host?.isEmpty == false,
+                  url.user == nil, url.password == nil,
+                  let lower = AttributedString.Index(token.startIndex, within: output),
+                  let upper = AttributedString.Index(token.endIndex, within: output) else { continue }
             output[lower..<upper].link = url
         }
         return output
@@ -1392,6 +1441,8 @@ struct SafeHTML: NSViewRepresentable {
             configuration.websiteDataStore = .nonPersistent()
             configuration.defaultWebpagePreferences.allowsContentJavaScript = false
             configuration.setURLSchemeHandler(self, forURLScheme: "coremail-image")
+            configuration.userContentController.addUserScript(WKUserScript(source: ReaderLinks.javascript,
+                injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
             let sizing = "if (document.images.length) { const sizingRoot = document;\n" + ImageSizing.javascript + """
                 for (const image of document.images) {
                     const [width, height, cellLimit] = imageDimensions(image);
